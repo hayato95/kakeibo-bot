@@ -63,6 +63,18 @@ class Database:
         finally:
             conn.close()
 
+    def get_history(self, limit=5):
+        """直近のデータを取得する"""
+        conn = sqlite3.connect(self.dbname)
+        cur = conn.cursor()
+
+        # 新しい順にデータを取得（id, 品目, 金額, 日付）
+        cur.execute("SELECT id, item_name, price, date FROM expense ORDER BY id DESC LIMIT ?", (limit,))
+        items = cur.fetchall()
+
+        conn.close()
+        return items
+
 # 動作確認用（このファイルを直接実行した時だけ動く）
 if __name__ == "__main__":
     db = Database()
