@@ -11,67 +11,139 @@ load_dotenv()
 
 app = Flask(__name__)
 
-# LINE Developersで取得するキーを環境変数から読み込む
-LINE_CHANNEL_ACCESS_TOKEN = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN")
-LINE_CHANNEL_SECRET = os.environ.get("LINE_CHANNEL_SECRET")
+# LINE Botの設定
+line_bot_api = LineBotApi(os.environ["LINE_CHANNEL_ACCESS_TOKEN"])
+handler = WebhookHandler(os.environ["LINE_CHANNEL_SECRET"])
 
-line_bot_api = LineBotApi(LINE_CHANNEL_ACCESS_TOKEN)
-handler = WebhookHandler(LINE_CHANNEL_SECRET)
+# データベースの準備（テーブル作成）
 db = Database()
+db.create_table()
 
-# LINEからのアクセスを受け取る「窓口」
 @app.route("/callback", methods=['POST'])
 def callback():
-    # 署名の検証（LINEからの正当なリクエストか確認）
+    # LINEからの署名検証
     signature = request.headers['X-Line-Signature']
     body = request.get_data(as_text=True)
-    app.logger.info("Request body: " + body)
 
     try:
         handler.handle(body, signature)
     except InvalidSignatureError:
         abort(400)
-
     return 'OK'
 
-# メッセージを受け取った時の処理
 @handler.add(MessageEvent, message=TextMessage)
 def handle_message(event):
-    text = event.message.text  # 受信したメッセージ
-    user_id = event.source.user_id # 送信者のID
+    text = event.message.text
 
-    # 1. 入力データの解析 (例: "ランチ 800")
-    try:
-        # スペースで分割 (全角スペースも対応するためにsplit()を使用)
-        parts = text.split()
+    # --- 1. 「履歴」機能 ---
+    if text == "履歴":
+        items = db.get_history()
 
-        # 2つの要素（品目と金額）があるかチェック
-        if len(parts) == 2:
-            item = parts[0]
-            amount = int(parts[1]) # 金額を数値に変換
-
-            # 2. データベースへの登録と集計
-            total = db.add_expense(user_id, item, amount)
-
-            # 3. 返信メッセージの作成
-            if total is not None:
-                reply_text = f"「{item}」を{amount}円で登録しました。\n今月の合計: {total}円"
-            else:
-                reply_text = "エラーが発生しました。もう一度お試しください。"
-
+        if not items:
+            response_message = "まだ記録がありません。"
         else:
-            # フォーマットが違う場合
-            reply_text = "【入力エラー】\n「品目 金額」の形式で入力してください。\n例：ランチ 800"
+            response_message = "📋 直近の履歴（最新5件）\n"
+            response_message += "----------------\n"
+            for item in items:
+                # item = (id, 品目, 金額, 日付)
+                response_message += f"[{item[0]}] {item[3]} : {item[1]} {item[2]}円\n"
+
+        line_bot_api.reply_message(
+            event.reply_token,
+            TextSendMessage(text=response_message)
+        )
+        return
+
+    # --- 2. 「削除」機能（追加！） ---
+    # 「削除 1」のように、先頭が「削除」で始まる場合
+    elif text.startswith("削除"):
+        try:
+            # "削除 1" をスペースで分けて、番号を取り出す
+            parts = text.split()
+            if len(parts) == 2:
+                expense_id = int(parts[1])
+
+                # 削除実行
+                db.delete_expense(expense_id)
+
+                line_bot_api.reply_message(
+                    event.reply_token,
+                    TextSendMessage(text=f"ID: {expense_id} のデータを削除しました🗑️")
+                )
+            else:
+                line_bot_api.reply_message(
+                    event.reply_token,
+                    TextSendMessage(text="削除するには「削除 番号」のように送ってください。\n例：削除 1")
+                )
+        except ValueError:
+            line_bot_api.reply_message(
+                event.reply_token,
+                TextSendMessage(text="番号は数字で指定してください。\n例：削除 1")
+            )
+        return
+
+    # --- 3. 家計簿登録機能（それ以外） ---
+    else:
+        try:
+            # 全角スペース対応
+            text = text.replace("　", " ")
+            item_name, item_price = text.split()
+            item_price = int(item_price)
+
+            db.add_expense(item_name, item_price)
+            total = db.get_monthly_total()
+
+            reply_text = f"「{item_name}」を{item_price}円で登録しました。\n今月の合計: {total}円"
+
+            line_bot_api.reply_message(
+                event.reply_token,
+                TextSendMessage(text=reply_text)
+            )
+
+        except ValueError:
+            error_message = (
+                "入力形式が間違っています。\n"
+                "・登録：品目 金額（例：ランチ 800）\n"
+                "・履歴：履歴\n"
+                "・削除：削除 番号（例：削除 1）"
+            )
+            line_bot_api.reply_message(
+                event.reply_token,
+                TextSendMessage(text=error_message)
+            )
+
+    # --- 2. 家計簿登録機能（品目 金額） ---
+    try:
+        # 全角スペースがあれば半角に変換してから分割
+        text = text.replace("　", " ")
+        item_name, item_price = text.split()
+        item_price = int(item_price)
+
+        # データベースに追加
+        db.add_expense(item_name, item_price)
+
+        # 合計を計算
+        total = db.get_monthly_total()
+
+        reply_text = f"「{item_name}」を{item_price}円で登録しました。\n今月の合計: {total}円"
+
+        line_bot_api.reply_message(
+            event.reply_token,
+            TextSendMessage(text=reply_text)
+        )
 
     except ValueError:
-        # 金額が数字じゃない場合
-        reply_text = "【入力エラー】\n金額は数字で入力してください。\n例：ランチ 800"
-
-    # LINEに返信
-    line_bot_api.reply_message(
-        event.reply_token,
-        TextSendMessage(text=reply_text)
-    )
+        # 入力フォーマットエラー時
+        error_message = (
+            "入力形式が間違っています。\n"
+            "「品目 金額」のようにスペースで区切ってください。\n"
+            "例：ランチ 800\n\n"
+            "※履歴を見たい場合は「履歴」と送信してください。"
+        )
+        line_bot_api.reply_message(
+            event.reply_token,
+            TextSendMessage(text=error_message)
+        )
 
 if __name__ == "__main__":
     app.run(port=5000)
