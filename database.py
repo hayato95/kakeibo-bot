@@ -9,7 +9,6 @@ class Database:
         """テーブルが存在しなければ作成する"""
         conn = sqlite3.connect(self.dbname)
         cur = conn.cursor()
-        # id, item_name, price, date の4つの列を作る
         cur.execute(
             "CREATE TABLE IF NOT EXISTS expense (id INTEGER PRIMARY KEY AUTOINCREMENT, item_name TEXT, price INTEGER, date TEXT)"
         )
@@ -21,7 +20,6 @@ class Database:
         conn = sqlite3.connect(self.dbname)
         cur = conn.cursor()
         date = datetime.date.today()
-        # データを挿入
         cur.execute(
             "INSERT INTO expense (item_name, price, date) VALUES (?, ?, ?)",
             (item_name, price, date)
@@ -33,26 +31,19 @@ class Database:
         """今月の合計金額を計算する"""
         conn = sqlite3.connect(self.dbname)
         cur = conn.cursor()
-
-        # 今月の日付（例: 2025-12-%）に一致するデータを集計
         current_month = datetime.date.today().strftime('%Y-%m-%%')
         cur.execute("SELECT SUM(price) FROM expense WHERE date LIKE ?", (current_month,))
-
         result = cur.fetchone()
-        total = result[0] if result[0] else 0  # データがない場合は0円にする
-
+        total = result[0] if result[0] else 0
         conn.close()
         return total
 
     def get_history(self, limit=5):
-        """直近のデータを取得する（デフォルト最新5件）"""
+        """直近のデータを取得する"""
         conn = sqlite3.connect(self.dbname)
         cur = conn.cursor()
-
-        # IDの大きい順（新しい順）に取得
         cur.execute("SELECT id, item_name, price, date FROM expense ORDER BY id DESC LIMIT ?", (limit,))
         items = cur.fetchall()
-
         conn.close()
         return items
 
@@ -60,9 +51,18 @@ class Database:
         """指定されたIDのデータを削除する"""
         conn = sqlite3.connect(self.dbname)
         cur = conn.cursor()
-
-        # 指定されたIDの行を削除
         cur.execute("DELETE FROM expense WHERE id=?", (expense_id,))
+        conn.commit()
+        conn.close()
 
+    # ▼▼▼ 新しく追加する機能（修正） ▼▼▼
+    def update_expense(self, expense_id, item_name, item_price):
+        """指定されたIDのデータを修正する"""
+        conn = sqlite3.connect(self.dbname)
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE expense SET item_name=?, price=? WHERE id=?",
+            (item_name, item_price, expense_id)
+        )
         conn.commit()
         conn.close()
